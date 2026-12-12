@@ -1,0 +1,15 @@
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+
+# Secrets & Env
+.env
+*.json
+!schema.json
+
+# Go binaries
+/services/generator/generator
+/services/cdc-consumer/cdc-consumer

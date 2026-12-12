@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cdc-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-cdc_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-cdc_pass}
+      POSTGRES_DB: ${DB_NAME:-ecommerce}
+    command: >
+      postgres
+      -c wal_level=logical
+      -c max_wal_senders=4
+      -c max_replication_slots=4
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-cdc_user} -d ${DB_NAME:-ecommerce}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  generator:
+    build: ./generator
+    container_name: cdc-generator
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-cdc_user}
+      DB_PASSWORD: ${DB_PASSWORD:-cdc_pass}
+      DB_NAME: ${DB_NAME:-ecommerce}
+      DEMO_TOKEN: ${DEMO_TOKEN:-local-dev-token}
+
+  cdc-consumer:
+    build: ./cdc-consumer
+    container_name: cdc-consumer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-cdc_user}
+      DB_PASSWORD: ${DB_PASSWORD:-cdc_pass}
+      DB_NAME: ${DB_NAME:-ecommerce}
+      DATABRICKS_HOST: ${DATABRICKS_HOST}
+      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN}
+      DATABRICKS_VOLUME_PATH: ${DATABRICKS_VOLUME_PATH:-/Volumes/workspace/default/cdc_landing}
+
+volumes:
+  pg_data:

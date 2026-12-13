@@ -106,6 +106,9 @@ de-cdc-lakehouse/
 ├── .env.example                # Environment variables template
 ├── demo.sh                     # One-command E2E verification script for reviewers
 └── README.md
+```
+
+
 ---
 
 ## How to Run & Verify

@@ -1,15 +1,25 @@
+# Go binaries
+/services/generator/generator
+/services/cdc-consumer/cdc-consumer
+
+# Secrets & Keys
+.env
+*.json
+!**/package.json
+!schema.json
+
 # Terraform
 **/.terraform/*
 *.tfstate
 *.tfstate.*
 crash.log
 *.tfvars
+override.tf
+override.tf.json
 
-# Secrets & Env
-.env
-*.json
-!schema.json
-
-# Go binaries
-/services/generator/generator
-/services/cdc-consumer/cdc-consumer
+# Python & OS
+venv/
+__pycache__/
+*.pyc
+*:Zone.Identifier
+.DS_Store

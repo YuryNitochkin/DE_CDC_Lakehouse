@@ -28,6 +28,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    volumes:
+      - /opt/cdc-pipeline:/opt/cdc-pipeline:ro
     ports:
       - "8080:8080"
     environment:
@@ -37,6 +39,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-cdc_pass}
       DB_NAME: ${DB_NAME:-ecommerce}
       DEMO_TOKEN: ${DEMO_TOKEN:-local-dev-token}
+      DATABRICKS_HOST: ${DATABRICKS_HOST}
+      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN}
+      DATABRICKS_JOB_ID: ${DATABRICKS_JOB_ID}
 
   cdc-consumer:
     build: ./cdc-consumer

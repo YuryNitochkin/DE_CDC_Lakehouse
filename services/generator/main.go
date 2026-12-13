@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -119,12 +123,71 @@ func generateSingleEvent() {
 	}
 }
 
+func triggerDatabricksJob(host, token, jobID string) (int64, error) {
+	url := fmt.Sprintf("%s/api/2.1/jobs/run-now", strings.TrimRight(host, "/"))
+	payload := fmt.Sprintf(`{"job_id": %s}`, jobID)
+	req, _ := http.NewRequest(http.MethodPost, url, bytes.NewBufferString(payload))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("run-now failed (%d): %s", resp.StatusCode, string(body))
+	}
+
+	var res struct {
+		RunID int64 `json:"run_id"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return 0, err
+	}
+	return res.RunID, nil
+}
+
+func waitDatabricksRun(host, token string, runID int64) (string, error) {
+	url := fmt.Sprintf("%s/api/2.1/jobs/runs/get?run_id=%d", strings.TrimRight(host, "/"), runID)
+	client := &http.Client{Timeout: 20 * time.Second}
+
+	for i := 0; i < 36; i++ { // макс 3 минуты ожидания
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		var state struct {
+			State struct {
+				LifeCycleState string `json:"life_cycle_state"`
+				ResultState    string `json:"result_state"`
+			} `json:"state"`
+		}
+		_ = json.Unmarshal(body, &state)
+
+		if state.State.LifeCycleState == "TERMINATED" || state.State.LifeCycleState == "INTERNAL_ERROR" {
+			return state.State.ResultState, nil
+		}
+		time.Sleep(5 * time.Second)
+	}
+	return "TIMEOUT", fmt.Errorf("databricks run timed out")
+}
+
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
-func triggerBatchHandler(w http.ResponseWriter, r *http.Request) {
+func runE2EDemoHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -134,6 +197,7 @@ func triggerBatchHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 1. Генерируем 25 событий в Postgres
 	count := 25
 	for i := 0; i < count; i++ {
 		if i%3 == 0 {
@@ -143,10 +207,44 @@ func triggerBatchHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 2. Ждем 6 секунд, пока WAL consumer отправит батч в Databricks
+	time.Sleep(6 * time.Second)
+
+	// 3. Запускаем Databricks Workflow и ждем завершения
+	dbxHost := os.Getenv("DATABRICKS_HOST")
+	dbxToken := os.Getenv("DATABRICKS_TOKEN")
+	jobID := os.Getenv("DATABRICKS_JOB_ID")
+
+	runID, err := triggerDatabricksJob(dbxHost, dbxToken, jobID)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Databricks trigger error: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	resultState, err := waitDatabricksRun(dbxHost, dbxToken, runID)
+	if err != nil || resultState != "SUCCESS" {
+		http.Error(w, fmt.Sprintf("Databricks run failed (%s): %v", resultState, err), http.StatusInternalServerError)
+		return
+	}
+
+	// 4. Синхронизируем Gold-витрины в BigQuery (если скрипт смонтирован)
+	syncStatus := "scheduled_via_cron"
+	if _, err := os.Stat("/opt/cdc-pipeline/sync_gold_to_bq.py"); err == nil {
+		out, err := exec.Command("python3", "/opt/cdc-pipeline/sync_gold_to_bq.py").CombinedOutput()
+		if err != nil {
+			syncStatus = fmt.Sprintf("sync_error: %s", string(out))
+		} else {
+			syncStatus = strings.TrimSpace(string(out))
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"status":           "batch_generated",
-		"events_triggered": count,
+		"status":            "e2e_pipeline_completed",
+		"events_generated":  count,
+		"databricks_run_id": runID,
+		"databricks_result": resultState,
+		"bigquery_sync":     syncStatus,
 	})
 }
 
@@ -175,12 +273,6 @@ func main() {
 	}
 	defer db.Close()
 
-	// Стартовая пачка из 10 заказов при запуске
-	for i := 0; i < 10; i++ {
-		_ = insertOrder()
-	}
-
-	// Фоновая генерация каждые 4 секунды
 	go func() {
 		ticker := time.NewTicker(4 * time.Second)
 		for range ticker.C {
@@ -189,7 +281,7 @@ func main() {
 	}()
 
 	http.HandleFunc("/health", healthHandler)
-	http.HandleFunc("/trigger-batch", triggerBatchHandler)
+	http.HandleFunc("/run-e2e-demo", runE2EDemoHandler)
 
 	log.Println("Generator HTTP server listening on :8080")
 	log.Fatal(http.ListenAndServe(":8080", nil))

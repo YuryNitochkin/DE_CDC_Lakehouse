@@ -1,12 +1,6 @@
-FROM golang:1.23-alpine AS builder
+FROM python:3.11-alpine
 WORKDIR /app
-COPY go.mod go.sum* ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o generator .
-
-FROM alpine:3.20
-WORKDIR /app
-COPY --from=builder /app/generator .
+RUN pip install --no-cache-dir google-cloud-bigquery requests
+COPY generator .
 EXPOSE 8080
 CMD ["./generator"]

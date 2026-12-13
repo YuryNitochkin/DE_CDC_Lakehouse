@@ -85,7 +85,7 @@ graph TD
 ## Repository Structure
 
 ```text
-de-cdc-lakehouse/
+cdc-lakehouse-go-databricks-gcp/
 ├── terraform/                  # Infrastructure as Code (GCP VM, Firewall, GCS, BigQuery, IAM)
 │   ├── main.tf
 │   ├── bigquery.tf
